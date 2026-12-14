@@ -319,6 +319,28 @@ impl<T: Scalar> KluSolver<T> {
         let f = &self.factors;
         for b in (0..f.block_ptr.len() - 1).rev() {
             let (bs, be) = (f.block_ptr[b], f.block_ptr[b + 1]);
+            // A one-column block has no `L` entry below its own pivot and no
+            // `U` row inside the block, so the elimination is one division and
+            // the update of the rows above the block.  Fusing the two passes
+            // keeps most of the solve's blocks out of the generic loop.
+            if be == bs + 1 && f.sn_last[bs] as usize == bs {
+                let j = bs;
+                let xj = w[j] / f.udiag[j];
+                w[j] = xj;
+                if xj != T::zero() {
+                    let nxj = T::zero() - xj;
+                    let (lo, hi) = (f.f_colptr[j], f.f_colptr[j + 1]);
+                    // SAFETY: `F` rows are final positions in `w`.
+                    unsafe {
+                        for k in lo..hi {
+                            let fr = *f.f_rowidx.get_unchecked(k) as usize;
+                            *w.get_unchecked_mut(fr) =
+                                fmadd(*f.f_val.get_unchecked(k), nxj, *w.get_unchecked(fr));
+                        }
+                    }
+                }
+                continue;
+            }
             let mut j = bs;
             while j < be {
                 let q = f.sn_last[j] as usize;
